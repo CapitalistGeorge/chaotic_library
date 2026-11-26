@@ -43,7 +43,7 @@ def moving_least_squares(x: np.ndarray, y: np.ndarray) -> Tuple[float, float]:
 
     denominator = n * sum_x2 - sum_x * sum_x
     if abs(denominator) < 1e-12:
-        warnings.warn("Denominator close to zero in MLS calculation")
+        warnings.warn("Denominator close to zero in MLS calculation", stacklevel=2)
         return 0.0, np.mean(y)
 
     slope = (n * sum_xy - sum_x * sum_y) / denominator
@@ -127,7 +127,7 @@ def normalize_01(data: np.ndarray) -> Tuple[np.ndarray, float, float]:
     scale = max_val - min_val
 
     if scale < 1e-12:
-        warnings.warn("Constant or near-constant input data")
+        warnings.warn("Constant or near-constant input data", stacklevel=2)
         return np.zeros_like(data), min_val, 1.0
 
     normalized = (data - min_val) / scale
@@ -350,13 +350,13 @@ def ks_entropy(x: np.ndarray, n_bins: int = 10) -> float:
             x, q=n_bins, labels=False, retbins=True, duplicates="drop"
         )
     except ValueError as e:
-        raise ValueError(f"Failed to create bins: {e}")
+        raise ValueError(f"Failed to create bins: {e}") from e
 
     symbols = np.array(categories, dtype=int)
     n_symbols = len(bins) - 1
 
     if n_symbols < 2:
-        warnings.warn("Too few unique symbols for entropy calculation")
+        warnings.warn("Too few unique symbols for entropy calculation", stacklevel=2)
         return 0.0
 
     # Build transition matrix

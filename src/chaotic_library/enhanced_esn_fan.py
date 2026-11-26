@@ -5,9 +5,11 @@ Enhanced Echo State Network with Fourier Analysis Network (FAN) features.
 from __future__ import annotations
 
 import warnings
+from copy import copy
 from typing import Optional
 
 import numpy as np
+from sklearn.base import clone
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
 
@@ -81,6 +83,7 @@ class EnhancedESN_FAN:
 
         self._is_fitted = False
         self.output_dim_: Optional[int] = None
+        self._target_ndim: Optional[int] = None
         self.last_state_: Optional[np.ndarray] = None
 
     def _validate_parameters(self) -> None:
@@ -104,7 +107,9 @@ class EnhancedESN_FAN:
         if self.ridge_alpha < 0:
             raise ValueError("ridge_alpha must be non-negative")
 
-    def _validate_X(self, X: np.ndarray, *, check_min_samples: bool = False) -> np.ndarray:
+    def _validate_X(
+        self, X: np.ndarray, *, check_min_samples: bool = False
+    ) -> np.ndarray:
         """Validate input matrix X."""
         X = np.asarray(X, dtype=float)
 
@@ -130,6 +135,9 @@ class EnhancedESN_FAN:
 
         if y.shape[0] != n_samples:
             raise ValueError("X and y must have the same number of samples")
+
+        if not np.isfinite(y).all():
+            raise ValueError("y must contain only finite values")
 
         return y
 
@@ -176,10 +184,11 @@ class EnhancedESN_FAN:
             else:
                 warnings.warn(
                     "Reservoir matrix has near-zero eigenvalues. "
-                    "Spectral radius scaling may be ineffective."
+                    "Spectral radius scaling may be ineffective.",
+                    stacklevel=2,
                 )
         except (np.linalg.LinAlgError, ValueError) as exc:
-            warnings.warn(f"Eigenvalue computation failed: {exc}")
+            warnings.warn(f"Eigenvalue computation failed: {exc}", stacklevel=2)
 
         self.W = W
 
@@ -314,20 +323,28 @@ class EnhancedESN_FAN:
         X = self._validate_X(X, check_min_samples=True)
         y = self._validate_y(y, n_samples=X.shape[0])
 
-        self.initialize_weights(X)
+        # Fit on independent objects so a failed refit leaves the fitted model usable.
+        candidate = copy(self)
+        candidate.rng = np.random.default_rng(self.random_state)
+        candidate.poly = clone(self.poly)
+        candidate.ridge = clone(self.ridge)
+        candidate.scaler = clone(self.scaler)
+        candidate.input_scaler = clone(self.input_scaler)
 
-        states, last_state = self._compute_states(X)
-        scaled_features = self._build_feature_matrix(
+        candidate.initialize_weights(X)
+        states, last_state = candidate._compute_states(X)
+        scaled_features = candidate._build_feature_matrix(
             X,
             states,
             fit_transformers=True,
         )
+        candidate.ridge.fit(scaled_features, y)
 
-        self.ridge.fit(scaled_features, y)
-
-        self.output_dim_ = 1 if y.ndim == 1 else y.shape[1]
-        self.last_state_ = last_state.copy()
-        self._is_fitted = True
+        candidate.output_dim_ = 1 if y.ndim == 1 else y.shape[1]
+        candidate._target_ndim = y.ndim
+        candidate.last_state_ = last_state
+        candidate._is_fitted = True
+        self.__dict__.update(candidate.__dict__)
         return self
 
     def predict(
@@ -341,18 +358,24 @@ class EnhancedESN_FAN:
         Parameters
         ----------
         X : ndarray of shape (n_timesteps, input_dim)
-            Input data for prediction.
+            Observed input history in time order. The reservoir starts from zero
+            and processes this history.
         generative_steps : int, optional
-            If provided, perform recursive/generative forecasting for this many steps.
-            If None, perform teacher-forcing / open-loop prediction.
+            If provided, forecast this many steps after the last input row.
+            Recursive feedback requires the trained output dimension to match
+            the input dimension. If None, predict once per observed input row.
 
         Returns
         -------
         ndarray
-            Predictions.
+            Recursive predictions have shape (generative_steps, output_dim).
+            Open-loop predictions preserve whether the training target was
+            one-dimensional or two-dimensional.
         """
         self._check_is_fitted()
         X = self._validate_X(X)
+        if X.shape[0] == 0:
+            raise ValueError("X must contain at least one timestep")
 
         if generative_steps is None:
             return self._predict_open_loop(X)
@@ -370,7 +393,10 @@ class EnhancedESN_FAN:
             states,
             fit_transformers=False,
         )
-        return self.ridge.predict(scaled_features)
+        predictions = self.ridge.predict(scaled_features)
+        if getattr(self, "_target_ndim", None) == 2:
+            return predictions.reshape(X.shape[0], self.output_dim_)
+        return predictions
 
     def _predict_generative(self, X: np.ndarray, steps: int) -> np.ndarray:
         """
@@ -387,8 +413,8 @@ class EnhancedESN_FAN:
                 f"(got output_dim={self.output_dim_}, input_dim={self.input_dim})"
             )
 
-        # Use the provided seed sequence to move reservoir state to the correct context
-        _, current_state = self._compute_states(X)
+        # The loop processes the last observed row to produce the first forecast.
+        _, current_state = self._compute_states(X[:-1])
         current_input = X[-1].astype(float).copy()
 
         predictions = []
@@ -467,6 +493,7 @@ class EnhancedESN_FAN:
         self.W = None
         self.last_state_ = None
         self.output_dim_ = None
+        self._target_ndim = None
         self._is_fitted = False
 
         return self

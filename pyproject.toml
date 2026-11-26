@@ -56,7 +56,7 @@ dev = ["pytest>=7.0.0", "ruff>=0.5.0", "black>=24.0", "isort>=5.13"]
 research = [
   "lightgbm>=4.0",
   "reservoirpy>=0.4",
-  "git+https://github.com/nickc1/skccm.git#egg=skccm"
+  "skccm @ git+https://github.com/nickc1/skccm.git"
 ]
 
 [project.urls]
@@ -74,6 +74,9 @@ where = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py38"
+
+[tool.ruff.lint]
+exclude = ["notebooks/**"]
 select = [
     "E",  # pycodestyle errors
     "W",  # pycodestyle warnings
@@ -87,5 +90,9 @@ ignore = [
     "B905",  # zip without strict parameter
 ]
 
-[tool.ruff.per-file-ignores]
+[tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]
+
+[tool.isort]
+profile = "black"
+skip_gitignore = true

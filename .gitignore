@@ -179,8 +179,7 @@ cython_debug/
 # --- Custom ignores (project-specific) ---
 
 # Data and artifacts
-data/**
-!data/.gitkeep
+/[Dd]ata/
 
 # Jupyter cache folders (safety)
 .notebooks_cache/

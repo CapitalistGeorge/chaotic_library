@@ -81,7 +81,8 @@ from chaotic_library import EnhancedESN_FAN  # adjust import path if packaged di
 # 1) Build training data (shape: [n_timesteps, input_dim])
 # Univariate example: input_dim=1 → X is 2D with one column, y is 1D
 T = 1200
-noise = 0.1 * np.random.randn(T)
+rng = np.random.default_rng(42)
+noise = 0.1 * rng.standard_normal(T)
 signal = np.sin(2*np.pi*np.arange(T)/50) + 0.25*np.sin(2*np.pi*np.arange(T)/7) + noise
 
 X = signal[:-1].reshape(-1, 1)   # features are previous value(s)
@@ -112,11 +113,11 @@ print("y_hat shape:", np.asarray(y_hat).shape)
 ## Generative (multi-step) forecasting
 
 ```python
-# Seed with the last observed input row (shape: [1, input_dim])
-seed = X[-1:].copy()
+# Include the last observed point and its history to initialize the reservoir.
+history = signal.reshape(-1, 1)
 
-# Produce next 300 steps autoregressively
-future = esn.predict(seed, generative_steps=300)   # shape: (300,) for univariate
+# Produce the next 300 unseen steps autoregressively.
+future = esn.predict(history, generative_steps=300)  # shape: (300, 1)
 
 # Concatenate history + forecast for plotting
 full = np.concatenate([signal, future.ravel()])
@@ -132,14 +133,16 @@ from chaotic_library import EnhancedESN_FAN
 
 # Suppose you have 3 exogenous drivers + the main signal → input_dim=4
 n = 2000
-main = np.sin(2*np.pi*np.arange(n)/30) + 0.05*np.random.randn(n)
+rng = np.random.default_rng(7)
+main = np.sin(2*np.pi*np.arange(n)/30) + 0.05*rng.standard_normal(n)
 x1 = np.cos(2*np.pi*np.arange(n)/100)
 x2 = np.sin(2*np.pi*np.arange(n)/7)
 x3 = 0.01*np.arange(n)  # slow trend proxy
 
 # Features: use current drivers + lagged main as input; predict next main
-X = np.column_stack([main[:-1], x1[:-1], x2[:-1], x3[:-1]])  # shape (n-1, 4)
-y = main[1:]                                               # shape (n-1,)
+series = np.column_stack([main, x1, x2, x3])
+X = series[:-1]  # shape (n-1, 4)
+y = series[1:, 0]  # shape (n-1,)
 
 model = EnhancedESN_FAN(
     input_dim=4,
@@ -154,8 +157,13 @@ model = EnhancedESN_FAN(
 )
 
 model.fit(X, y)
-pred = model.predict(X[:128])              # one-step predictions (teacher forcing)
-gen  = model.predict(X[-1:], generative_steps=200)  # recursive forecast
+pred = model.predict(X[:128])  # one-step predictions with observed drivers
+
+# To forecast recursively, train a joint model to predict all four columns.
+joint_model = EnhancedESN_FAN(**model.get_params())
+joint_model.fit(X, series[1:])
+future = joint_model.predict(series, generative_steps=200)  # shape: (200, 4)
+main_forecast = future[:, 0]
 ```
 
 ---
@@ -195,7 +203,7 @@ $$
 
 ### Fourier & Polynomial feature blocks (FAN)
 
-* **PolynomialFeatures** of degree $d$ (`poly_order` parameter): $[u_t, u_t^2, \dots, u_t^d]$ per input dimension (no extra bias term; bias provided separately).
+* **PolynomialFeatures** of degree $d$ (`poly_order` parameter): all monomials up to degree $d$, including interaction terms for multiple input columns. The readout fits its own intercept.
 * **Fourier (FAN) features** with harmonics $k=1..K$ (`fan_terms` parameter): for each input dimension, compute $\sin(2\pi k X)$ and $\cos(2\pi k X)$. These inject periodic structure explicitly, so the reservoir does not have to "discover" it from scratch.
 
 ### Ridge readout & objective
@@ -216,7 +224,7 @@ Columns of $\mathbf{Z}$ should be standardized for numerical stability (the impl
 ### Forecasting strategies
 
 * **Teacher forcing / open loop (default in `predict(X)`):** one‑step predictions using the provided inputs.
-* **Generative / recursive (`predict(seed, generative_steps=m)`):** feed back model outputs as inputs to generate future steps.
+* **Generative / recursive (`predict(history, generative_steps=m)`):** initialize the reservoir from observed history, then feed back model outputs starting after the last observed row. The model must predict one output per input column in the same order.
 * **Hybrid (future option):** recursive core with direct corrections for selected horizons.
 
 ### Why it helps with chaos & non‑stationarity
@@ -299,19 +307,19 @@ $$
 | ----------------- | --------------------------------------------------- | ----------------------------------- |
 | `reservoir_size`  | Number of reservoir units                           | 300–2000                            |
 | `spectral_radius` | Spectral radius after scaling                       | 0.7–1.2 with leakage                |
-| `sparsity`        | Fraction of **zeroed** connections (mask threshold) | 0.7–0.95 for very sparse reservoirs |
+| `sparsity`        | Expected fraction of active reservoir connections   | 0.05–0.3 for sparse connectivity     |
 | `leaking_rate`    | Leaky integrator rate                               | 0.1–0.5 for longer memory           |
 | `ridge_alpha`     | Ridge regularization strength                       | 1e−6–1e0                            |
 | `poly_order`      | Polynomial degree (no bias term)                    | 1–3                                 |
 | `fan_terms`       | #Fourier harmonics per input dimension              | 3–12                                |
-| `clip_value`      | Clip for scaled inputs in generative mode           | 2–5                                 |
+| `clip_value`      | Clip for scaled polynomial and Fourier inputs       | 2–5                                 |
 | `random_state`    | Seed                                                | set for reproducibility             |
 
 ---
 
 ## Complexity & Scaling
 
-* **State update:** $O(T \cdot N_r \cdot s)$ with sparsity fraction $s$ (dense → $O(T \cdot N_r^2)$)
+* **State update:** $O(T \cdot N_r^2)$ for the reservoir multiplication because the weights are stored as a dense matrix.
 * **Readout training:** build $\mathbf{Z} \in \mathbb{R}^{T \times D}$; solve ridge via Cholesky/QR: $\sim O(D^3)$ (usually $D \ll T$)
 * **Memory:** $O(T \cdot D)$ if keeping all features; use chunked/online solvers for very long series
 ---

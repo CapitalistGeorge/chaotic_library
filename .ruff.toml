@@ -1,3 +1,0 @@
-[lint]
-extend-select = ["E","F"]
-exclude = ["notebooks/**"]

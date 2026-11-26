@@ -7,10 +7,16 @@ Hurst exponent, Lyapunov exponents, entropy measures, dimensionality analysis,
 and enhanced echo state networks.
 """
 
-from .chaotic_measures import (embedding_dimension, fourier_harmonic_count,
-                               hurst_trajectory, ks_entropy,
-                               max_lyapunov_exponent, moving_least_squares,
-                               noise_factor, normalize_01)
+from .chaotic_measures import (
+    embedding_dimension,
+    fourier_harmonic_count,
+    hurst_trajectory,
+    ks_entropy,
+    max_lyapunov_exponent,
+    moving_least_squares,
+    noise_factor,
+    normalize_01,
+)
 from .enhanced_esn_fan import EnhancedESN_FAN
 
 __version__ = "0.1.0"
